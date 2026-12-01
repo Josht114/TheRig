@@ -16,6 +16,13 @@
   #hud { position: fixed; left: 16px; bottom: 16px; padding: 8px 12px; background: rgba(0, 0, 0, .4); border-left: 3px solid #f5a623; font-size: 14px; z-index: 2; }
   #hud b { color: #f5a623; }
   #cross { position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: rgba(255, 255, 255, .75); z-index: 2; }
+  #stats { position: fixed; left: 16px; top: 16px; min-width: 200px; padding: 10px 14px; background: rgba(0, 0, 0, .45); border-left: 3px solid #f5a623; font-size: 14px; line-height: 1.55; z-index: 2; }
+  #stats .cash { font-size: 24px; font-weight: 700; color: #7dff9a; }
+  #stats .on { color: #7dff9a; } #stats .off { color: #ff8a7a; }
+  .bar { height: 8px; margin: 3px 0; background: #22303c; border-radius: 4px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #5a3a10, #e0a63a); }
+  #prompt { position: fixed; left: 50%; bottom: 24%; transform: translateX(-50%); padding: 6px 14px; background: rgba(0, 0, 0, .6); border-radius: 6px; font-size: 16px; white-space: nowrap; display: none; z-index: 2; }
+  #carry { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 4px 10px; background: rgba(0, 0, 0, .45); border-radius: 4px; font-size: 13px; color: #cfd8e0; display: none; z-index: 2; }
   #msg { position: fixed; top: 28%; width: 100%; text-align: center; font-size: 34px; font-weight: 700; text-shadow: 0 2px 8px #000; opacity: 0; transition: opacity .4s; pointer-events: none; z-index: 2; }
 </style>
 <script type="importmap">
@@ -27,15 +34,27 @@
   <div class="card">
     <h1>THE RIG</h1>
     <p>Explore an offshore drilling platform.</p>
-    <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move &nbsp; <kbd>Mouse</kbd> look<br>
-       <kbd>Shift</kbd> run &nbsp; <kbd>Space</kbd> jump &nbsp; <kbd>Esc</kbd> pause</p>
-    <p>Find the stairs to the drill deck and the helideck.<br>Mind the gap in the railing on the east side…</p>
+    <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move &nbsp; <kbd>Mouse</kbd> look &nbsp; <kbd>Shift</kbd> run &nbsp; <kbd>Space</kbd> jump<br>
+       <kbd>E</kbd> interact / pick up &nbsp; <kbd>Click</kbd>/<kbd>F</kbd> throw &nbsp; <kbd>Q</kbd> drop &nbsp; <kbd>Esc</kbd> pause</p>
+    <p>1. Start the drill in the <b>Drill Control</b> cabin on the drill deck.<br>
+       2. Fill barrels at the <b>Barrel Filling</b> pump by the tanks.<br>
+       3. Throw them onto the supply boat from the east <b>Loading Bay</b>.<br>
+       4. Spend your cash on upgrades in the <b>Mess &amp; Office</b>.</p>
     <div class="go">Click to start</div>
   </div>
 </div>
 <div id="cross"></div>
 <div id="hud"><b id="area">Main Deck</b><br><span id="alt"></span></div>
 <div id="msg"></div>
+<div id="stats">
+  <div class="cash">$<span id="cash">0</span></div>
+  <div>Drill: <b id="drill" class="off">OFF</b></div>
+  <div>Oil tank: <span id="oiltxt"></span></div>
+  <div class="bar"><i id="oilbar"></i></div>
+  <div id="boat"></div>
+</div>
+<div id="prompt"></div>
+<div id="carry">Carrying oil barrel — <kbd>Click</kbd>/<kbd>F</kbd> throw · <kbd>Q</kbd> drop</div>
 
 <script type="module">
 import * as THREE from 'three';
@@ -127,12 +146,32 @@ const helipadTex = canvasTex(512, (g, s) => {
   g.fillStyle = '#ffffff';
   g.fillRect(c - 70, c - 95, 32, 190); g.fillRect(c + 38, c - 95, 32, 190); g.fillRect(c - 70, c - 16, 140, 32);
 });
-const windowTex = canvasTex(256, (g, s) => {
-  g.fillStyle = '#e9e7df'; g.fillRect(0, 0, s, s);
-  g.fillStyle = '#2a3a4a';
-  for (let r = 0; r < 2; r++) for (let k = 0; k < 4; k++) g.fillRect(14 + k * 62, 30 + r * 128, 40, 50);
-  g.fillStyle = '#b8322a'; g.fillRect(0, s / 2 - 6, s, 12);
+const hazardTex = canvasTex(128, (g, s) => {
+  g.fillStyle = '#f2c200'; g.fillRect(0, 0, s, s);
+  g.fillStyle = '#1a1a1a';
+  for (let i = -s; i < s * 2; i += 32) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + 16, 0); g.lineTo(i + 16 - s, s); g.lineTo(i - s, s); g.fill(); }
 });
+
+// ---------- Game state ----------
+const SAVE_KEY = 'the-rig-save-v1';
+const BARREL_L = 50, BOAT_CAP = 8;
+const game = { cash: 0, oil: 0, depth: 0, sold: 0, lost: 0, drillOn: false, lv: { motor: 1, tank: 1, contract: 1 } };
+try {
+  const s = JSON.parse(localStorage.getItem(SAVE_KEY));
+  if (s) Object.assign(game, s, { drillOn: false, lv: { ...game.lv, ...s.lv } });
+} catch { /* no saved game */ }
+function save() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ cash: game.cash, oil: game.oil, depth: game.depth, sold: game.sold, lost: game.lost, lv: game.lv })); } catch { /* storage unavailable */ }
+}
+const drillRate = () => 6 * Math.pow(1.5, game.lv.motor - 1);      // litres per second
+const tankCap = () => 300 * game.lv.tank;                           // litres
+const barrelPrice = () => 120 + 50 * (game.lv.contract - 1);        // $ per barrel
+const UPGRADES = {
+  motor: { name: 'Drill Motor', base: 250, now: () => `${drillRate().toFixed(1)} L/s`, next: () => `${(drillRate() * 1.5).toFixed(1)} L/s` },
+  tank: { name: 'Storage Tank', base: 200, now: () => `${tankCap()} L`, next: () => `${tankCap() + 300} L` },
+  contract: { name: 'Oil Contract', base: 400, now: () => `$${barrelPrice()}/barrel`, next: () => `$${barrelPrice() + 50}/barrel` },
+};
+const upCost = k => Math.round(UPGRADES[k].base * Math.pow(1.8, game.lv[k] - 1));
 
 // ---------- Materials ----------
 const std = (color, roughness = 0.6, metalness = 0.5, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra });
@@ -148,16 +187,51 @@ const walkables = [];      // meshes the player can stand on (raycast)
 const solidMeshes = [];    // meshes that block horizontal movement (AABB)
 const colliders = [];      // Box3 list, filled after build
 
-function box(w, h, d, mat, x, y, z, { walk = false, solid = true, area, parent = scene } = {}) {
+function box(w, h, d, mat, x, y, z, { walk = false, solid = true, area, parent = scene, cast = true } = {}) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
   m.position.set(x, y, z);
-  m.castShadow = m.receiveShadow = true;
+  m.castShadow = cast; m.receiveShadow = true;
   parent.add(m);
   if (area) m.userData.area = area;
   if (walk) walkables.push(m);
   if (solid) solidMeshes.push(m);
   return m;
 }
+function slab(x1, x2, y1, y2, z1, z2, mat, opts) {
+  return box(x2 - x1, y2 - y1, z2 - z1, mat, (x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2, opts);
+}
+function sign(text, w, h, x, y, z, ry, bg = '#f2c200', fg = '#151515') {
+  const px = 512, py = Math.round(512 * h / w);
+  const c = document.createElement('canvas'); c.width = px; c.height = py;
+  const g = c.getContext('2d');
+  g.fillStyle = bg; g.fillRect(0, 0, px, py);
+  g.strokeStyle = fg; g.lineWidth = 8; g.strokeRect(8, 8, px - 16, py - 16);
+  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const lines = text.split('\n');
+  const fs = Math.min(py * 0.6 / lines.length, 64);
+  g.font = `bold ${fs}px system-ui, sans-serif`;
+  lines.forEach((l, i) => g.fillText(l, px / 2, py / 2 + (i - (lines.length - 1) / 2) * fs * 1.15));
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: t, roughness: 0.7 }));
+  m.position.set(x, y, z); m.rotation.y = ry;
+  scene.add(m);
+  return m;
+}
+// A glowing in-world display whose canvas is redrawn by draw(g, w, h)
+function screen(w, h, x, y, z, ry, draw) {
+  const px = 320, py = Math.round(320 * h / w);
+  const c = document.createElement('canvas'); c.width = px; c.height = py;
+  const g = c.getContext('2d');
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: t }));
+  m.position.set(x, y, z); m.rotation.y = ry;
+  scene.add(m);
+  const redraw = () => { draw(g, px, py); t.needsUpdate = true; };
+  redraw();
+  return { mesh: m, redraw };
+}
+const interactables = []; // { pos, text(): string, act(), r }
+function addInteract(pos, text, act, r = 2.4) { interactables.push({ pos, text, act, r }); }
 const UP = new V3(0, 1, 0);
 function beam(a, b, r, mat, parent = scene, seg = 8) {
   const dir = new V3().subVectors(b, a); const len = dir.length();
@@ -263,9 +337,61 @@ const cable = beam(new V3(DX, 0, DZ), new V3(DX, 1, DZ), 0.05, M.dark, scene, 6)
 const pipe = beam(new V3(DX, 0, DZ), new V3(DX, 1, DZ), 0.16, M.steel, scene, 10);
 addCollider(DX - 0.8, FLOOR, DZ - 0.8, DX + 0.8, FLOOR + 3, DZ + 0.8);
 
-// Driller's cabin, silos, pipe rack on drill deck
-box(3, 2.6, 4, M.white, -1.5, 7.5, -10, {});
-box(0.05, 1, 2.6, M.glass, -3.03, 7.9, -10, { solid: false });
+// ---------- Drill Control cabin (interior) ----------
+// Room spans x[-3.5, 0.5], z[-13, -8] on the drill deck (floor y = 6); door in the south wall, window facing the derrick.
+const cabWall = std(0xdfe3e6, 0.7, 0.1);
+const glassMat = new THREE.MeshStandardMaterial({ color: 0x9cc4dc, transparent: true, opacity: 0.22, roughness: 0.05, metalness: 0.3 });
+slab(-3.5, 0.5, 6, 8.8, -13, -12.85, cabWall);                 // north
+slab(0.35, 0.5, 6, 8.8, -13, -8, cabWall);                      // east
+slab(-3.5, -2, 6, 8.8, -8.15, -8, cabWall);                     // south, left of door
+slab(-0.8, 0.5, 6, 8.8, -8.15, -8, cabWall);                    // south, right of door
+slab(-2, -0.8, 8.2, 8.8, -8.15, -8, cabWall);                   // above door
+slab(-3.5, -3.35, 6, 7.1, -13, -8, cabWall);                    // west, below window
+slab(-3.5, -3.35, 8.2, 8.8, -13, -8, cabWall);                  // west, above window
+slab(-3.45, -3.4, 7.1, 8.2, -13, -8, glassMat).castShadow = false; // window
+slab(-3.6, 0.6, 8.8, 9.0, -13.1, -7.9, M.dark);                 // roof
+slab(-3.35, 0.35, 6, 6.03, -12.85, -8.15, std(0x3c4652, 0.9, 0.2), { solid: false, walk: true, area: 'Drill Control' });
+slab(-3.35, -2.65, 6, 7.0, -12.2, -8.8, M.dark);                // console desk
+slab(-2.1, -1.6, 6, 6.5, -10.8, -10.3, M.blue, { solid: false }); // chair seat
+slab(-1.65, -1.6, 6.5, 7.2, -10.8, -10.3, M.blue, { solid: false }); // chair back
+sign('DRILL CONTROL', 1.8, 0.4, -1.4, 8.5, -7.97, 0);
+const cabLight = new THREE.PointLight(0xfff1d6, 12, 9, 2); cabLight.position.set(-1.5, 8.5, -10.5); scene.add(cabLight);
+
+// Drill control screen
+const cabScreen = screen(1.2, 0.75, -2.98, 7.45, -11.2, Math.PI / 2, (g, w, h) => {
+  g.fillStyle = '#03140b'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#5dff8f'; g.font = 'bold 22px monospace'; g.fillText('DRILL CONTROL', 14, 30);
+  g.font = '17px monospace';
+  const full = game.oil >= tankCap() - 0.01;
+  g.fillStyle = game.drillOn ? (full ? '#ffd25d' : '#5dff8f') : '#ff6b5d';
+  g.fillText(`STATUS : ${game.drillOn ? (full ? 'TANK FULL' : 'DRILLING') : 'STOPPED'}`, 14, 62);
+  g.fillStyle = '#5dff8f';
+  g.fillText(`DEPTH  : ${game.depth.toFixed(1)} m`, 14, 86);
+  g.fillText(`RATE   : ${drillRate().toFixed(1)} L/s`, 14, 110);
+  g.fillText(`TANK   : ${Math.floor(game.oil)} / ${tankCap()} L`, 14, 134);
+  g.strokeStyle = '#5dff8f'; g.strokeRect(14, 148, w - 28, 22);
+  g.fillStyle = '#c08a2a'; g.fillRect(16, 150, (w - 32) * game.oil / tankCap(), 18);
+});
+cabScreen.mesh.rotation.x = 0; cabScreen.mesh.rotateX(-0.35);
+
+// Drill lever + status lamp
+slab(-3.1, -2.8, 7.0, 7.08, -9.75, -9.45, M.dark, { solid: false });
+const lever = new THREE.Group(); lever.position.set(-2.95, 7.08, -9.6); scene.add(lever);
+beam(new V3(0, 0, 0), new V3(0, 0.45, 0), 0.03, M.steel, lever, 6);
+const knob = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8), M.red); knob.position.y = 0.47; lever.add(knob);
+const lampMat = new THREE.MeshBasicMaterial({ color: 0xff3b2f });
+const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 8), lampMat); lamp.position.set(-2.95, 7.1, -12.0); scene.add(lamp);
+function setDrill(on) {
+  game.drillOn = on;
+  lever.rotation.x = on ? -0.6 : 0.6;
+  lampMat.color.set(on ? 0x3bff6a : 0xff3b2f);
+  cabScreen.redraw();
+}
+setDrill(false);
+addInteract(new V3(-2.95, 7.3, -9.6), () => game.drillOn ? '[E] Stop the drill' : '[E] Start the drill', () => {
+  setDrill(!game.drillOn);
+  flash(game.drillOn ? '⛏️ Drill started' : 'Drill stopped', 1200);
+});
 for (const x of [0, 2.4]) {
   const s = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 5, 20), M.white);
   s.position.set(x, 8.5, -17); s.castShadow = s.receiveShadow = true; scene.add(s);
@@ -300,9 +426,69 @@ stairs(13, 10, 0, -1, 2.5, 12, 16, 0, 24);
 
 // ---------- Main deck equipment ----------
 // Accommodation block + lifeboats
-const roof = M.dark;
-const acc = new THREE.Mesh(new THREE.BoxGeometry(10, 6, 6), [M.white, M.white, roof, roof, new THREE.MeshStandardMaterial({ map: windowTex }), new THREE.MeshStandardMaterial({ map: windowTex })]);
-acc.position.set(-14, 3, 10); acc.castShadow = acc.receiveShadow = true; scene.add(acc); solidMeshes.push(acc);
+// Building spans x[-19, -9], z[7, 13]. Ground floor (y 0..3) is enterable through the east door.
+slab(-19, -18.8, 0, 3, 7, 13, M.white);                         // west
+slab(-19, -9, 0, 3, 12.8, 13, M.white);                         // north
+slab(-19, -9, 0, 3, 7, 7.2, M.white);                           // south
+slab(-9.2, -9, 0, 3, 7, 9.3, M.white);                          // east, door at z[9.3, 10.7]
+slab(-9.2, -9, 0, 3, 10.7, 13, M.white);
+slab(-9.2, -9, 2.3, 3, 9.3, 10.7, M.white);
+slab(-14.6, -14.4, 0, 3, 7.2, 9.4, M.white);                    // partition, doorway at z[9.4, 10.6]
+slab(-14.6, -14.4, 0, 3, 10.6, 12.8, M.white);
+slab(-14.6, -14.4, 2.3, 3, 9.4, 10.6, M.white);
+slab(-19, -9, 3, 6, 7, 13, M.white);                            // upper floor (closed)
+slab(-19.1, -8.9, 6, 6.25, 6.9, 13.1, M.dark, { solid: false }); // roof
+for (const [x1, x2, z1, z2] of [[-19.05, -8.95, 6.95, 7], [-19.05, -8.95, 13, 13.05], [-19.05, -19, 6.95, 13.05], [-9, -8.95, 6.95, 13.05]])
+  slab(x1, x2, 2.9, 3.15, z1, z2, M.red, { solid: false });     // red band around the outside
+for (let x = -18; x <= -10; x += 2) for (const y of [1.7, 4.5]) for (const z of [6.97, 13.03])
+  box(1.1, 0.9, 0.05, M.glass, x, y, z, { solid: false, cast: false });
+slab(-18.8, -14.6, 0, 0.03, 7.2, 12.8, std(0x6d5a48, 0.9, 0), { solid: false, walk: true, area: 'Bunk Room' });
+slab(-14.4, -9.2, 0, 0.03, 7.2, 12.8, std(0x8a8f96, 0.9, 0), { solid: false, walk: true, area: 'Mess & Office' });
+sign('MESS · OFFICE · BUNKS', 2.4, 0.45, -8.96, 2.65, 10, Math.PI / 2);
+
+// Mess: table, benches, coffee counter
+slab(-12.8, -10.8, 0, 0.8, 7.9, 8.9, M.wood);
+slab(-12.8, -10.8, 0, 0.45, 7.3, 7.65, M.wood, { solid: false });
+slab(-12.8, -10.8, 0, 0.45, 9.15, 9.5, M.wood, { solid: false });
+slab(-10, -9.2, 0, 0.9, 11.8, 12.8, M.steel);
+slab(-9.8, -9.4, 0.9, 1.35, 12.2, 12.6, M.dark, { solid: false });
+// Bunk room: two bunk beds and lockers
+for (const [z1, z2] of [[11.8, 12.7], [7.3, 8.2]]) {
+  slab(-18.7, -16.6, 0, 0.5, z1, z2, std(0x2e4a6b, 0.9, 0), { walk: true, area: 'Bunk Room' });
+  slab(-18.7, -16.6, 1.45, 1.65, z1, z2, std(0x2e4a6b, 0.9, 0), { solid: false });
+  for (const x of [-18.65, -16.65]) for (const z of [z1 + 0.05, z2 - 0.05]) slab(x - 0.05, x + 0.05, 0, 1.9, z - 0.05, z + 0.05, M.steel, { solid: false });
+}
+slab(-18.8, -18.4, 0, 2, 9.2, 10.8, M.steel);
+const messLight = new THREE.PointLight(0xfff0d0, 14, 10, 2); messLight.position.set(-11.8, 2.7, 10); scene.add(messLight);
+const bunkLight = new THREE.PointLight(0xffd9a8, 8, 8, 2); bunkLight.position.set(-16.6, 2.7, 10); scene.add(bunkLight);
+
+// Upgrade terminals on the mess north wall
+const terminals = [];
+[['motor', -13.6], ['tank', -12.2], ['contract', -10.8]].forEach(([key, x]) => {
+  slab(x - 0.45, x + 0.45, 0, 1.0, 12.35, 12.8, M.dark);
+  const scr = screen(0.85, 0.65, x, 1.45, 12.78, Math.PI, (g, w, h) => {
+    const u = UPGRADES[key], cost = upCost(key);
+    g.fillStyle = '#0a1830'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#f5a623'; g.font = 'bold 30px system-ui'; g.fillText(u.name.toUpperCase(), 16, 42);
+    g.fillStyle = '#ffffff'; g.font = '22px system-ui';
+    g.fillText(`Level ${game.lv[key]}`, 16, 84);
+    g.fillText(`Now:  ${u.now()}`, 16, 118);
+    g.fillText(`Next: ${u.next()}`, 16, 150);
+    g.fillStyle = game.cash >= cost ? '#7dff9a' : '#ff8a7a'; g.font = 'bold 28px system-ui';
+    g.fillText(`Upgrade: $${cost}`, 16, 200);
+  });
+  terminals.push(scr);
+  addInteract(new V3(x, 1.2, 12.5), () => {
+    const cost = upCost(key);
+    return game.cash >= cost ? `[E] Buy ${UPGRADES[key].name} Lv${game.lv[key] + 1} — $${cost}` : `${UPGRADES[key].name} upgrade costs $${cost} (you have $${game.cash})`;
+  }, () => {
+    const cost = upCost(key);
+    if (game.cash < cost) return;
+    game.cash -= cost; game.lv[key]++;
+    flash(`${UPGRADES[key].name} upgraded to Lv${game.lv[key]}!`, 1500);
+    terminals.forEach(t => t.redraw()); cabScreen.redraw(); save();
+  }, 2);
+});
 for (const z of [6, 13]) {
   const boat = new THREE.Mesh(new THREE.CapsuleGeometry(1.1, 3.6, 6, 14), M.orange);
   boat.rotation.x = Math.PI / 2; boat.position.set(-21.6, 2.6, z); boat.castShadow = true; scene.add(boat);
@@ -367,11 +553,37 @@ flameCore.position.copy(fb1).add(new V3(0, 2.8, 0)); scene.add(flameCore);
 const flareLight = new THREE.PointLight(0xff8a30, 400, 80, 1.6);
 flareLight.position.copy(fb1).add(new V3(0, 4, 0)); scene.add(flareLight);
 
-// Supply boat bobbing nearby
-const boat = new THREE.Group(); boat.position.set(-60, WATER_Y, 40); boat.rotation.y = 0.6; scene.add(boat);
+// ---------- Oil handling: pipe to tanks, barrel filling pump, loading bay ----------
+const oilPipe = std(0x2b2b2b, 0.5, 0.6);
+const pipePts = [[-4, 6.35, -5], [3.7, 6.35, -5], [3.7, 0.25, -5], [15, 0.25, -5], [15, 0.25, 5.5], [15.6, 0.25, 5.5]];
+for (let i = 0; i < pipePts.length - 1; i++) beam(new V3(...pipePts[i]), new V3(...pipePts[i + 1]), 0.12, oilPipe);
+slab(16.8, 17.6, 0, 1.4, 2.35, 3.15, M.orange);                // filling pump
+beam(new V3(17.2, 1.2, 3.15), new V3(17.2, 1.2, 3.6), 0.1, oilPipe);
+slab(16.75, 16.8, 0.9, 1.25, 2.5, 3.0, M.dark, { solid: false }); // dial panel
+const hose = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.04, 6, 16, Math.PI * 1.4), oilPipe);
+hose.position.set(16.75, 0.75, 2.75); hose.rotation.y = Math.PI / 2; scene.add(hose);
+sign('BARREL FILLING', 1.4, 0.4, 16.78, 1.65, 2.75, -Math.PI / 2);
+for (const [x, z] of [[15.6, 1.2], [16.3, 1.0]]) {             // empty barrels (decor)
+  const e = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.9, 14), std(0x7d8590, 0.6, 0.5));
+  e.position.set(x, 0.45, z); e.castShadow = true; scene.add(e);
+}
+// Loading bay at the gap in the east railing
+const bayMat = new THREE.MeshStandardMaterial({ map: (() => { const t = hazardTex.clone(); t.needsUpdate = true; t.repeat.set(1, 2); return t; })(), roughness: 0.8 });
+const bay = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 4), bayMat);
+bay.rotation.x = -Math.PI / 2; bay.position.set(18.9, 0.01, 0); bay.receiveShadow = true; scene.add(bay);
+for (const z of [-2.05, 2.05]) box(0.15, 3, 0.15, M.yellow, 19.8, 1.5, z, { solid: false });
+sign('LOADING BAY\nthrow barrels onto the boat', 4.1, 0.8, 19.75, 2.6, 0, -Math.PI / 2);
+
+// Supply boat — docks below the loading bay, bow pointing +z (local +x)
+const boat = new THREE.Group(); boat.rotation.y = -Math.PI / 2; scene.add(boat);
 box(26, 4, 8, M.red, 0, 1, 0, { solid: false, parent: boat });
+box(24, 0.6, 8.2, M.white, 0, 2.7, 0, { solid: false, parent: boat });
 box(8, 5, 7, M.white, 7, 5.5, 0, { solid: false, parent: boat });
+box(8.05, 1, 7.05, M.glass, 7, 6.6, 0, { solid: false, parent: boat, cast: false });
 box(14, 0.3, 7.6, M.dark, -5, 3.1, 0, { solid: false, parent: boat });
+for (const s of [-1, 1]) box(14, 0.8, 0.2, M.red, -5, 3.65, s * 3.7, { solid: false, parent: boat });
+box(0.2, 0.8, 7.6, M.red, -12, 3.65, 0, { solid: false, parent: boat });
+box(0.5, 4, 0.5, M.dark, 8, 10, 0, { solid: false, parent: boat });
 
 // ---------- Collision setup ----------
 scene.updateMatrixWorld(true);
@@ -424,10 +636,202 @@ function flash(text, ms = 1800) {
   clearTimeout(msgTimer); msgTimer = setTimeout(() => (msgEl.style.opacity = 0), ms);
 }
 
+// ---------- Barrels ----------
+scene.add(camera);
+const carryAnchor = new THREE.Group(); carryAnchor.position.set(0.45, -0.95, -1.1); camera.add(carryAnchor);
+const barrelGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.9, 16);
+const ringGeo = new THREE.TorusGeometry(0.305, 0.025, 6, 20);
+const barrelMat = std(0x1d3f73, 0.45, 0.5);
+const barrels = [];   // { obj, vel, spin, state: 'carried' | 'falling' | 'rest' | 'boat' }
+let carried = null;
+const THROW_SPEED = 10;
+
+function makeBarrel() {
+  const g = new THREE.Group();
+  const c = new THREE.Mesh(barrelGeo, barrelMat); c.castShadow = c.receiveShadow = true; g.add(c);
+  for (const y of [-0.25, 0.25]) { const r = new THREE.Mesh(ringGeo, M.yellow); r.rotation.x = Math.PI / 2; r.position.y = y; g.add(r); }
+  scene.add(g);
+  return g;
+}
+function pickUp(b) {
+  carried = b; b.state = 'carried'; b.vel.set(0, 0, 0);
+  carryAnchor.add(b.obj); b.obj.position.set(0, 0, 0); b.obj.rotation.set(0, 0, 0);
+}
+function giveBarrel() { const b = { obj: makeBarrel(), vel: new V3(), spin: 0, state: 'rest' }; barrels.push(b); pickUp(b); }
+function release(speed) {
+  const b = carried; if (!b) return;
+  carried = null;
+  scene.add(b.obj); b.obj.rotation.set(0, 0, 0);
+  const fwd = new V3(); camera.getWorldDirection(fwd);
+  if (speed > 0) {
+    b.obj.position.copy(camera.position).addScaledVector(fwd, 0.7); b.obj.position.y -= 0.25;
+    b.vel.copy(fwd).multiplyScalar(speed); b.vel.y += 2.5; b.spin = 5;
+  } else {
+    fwd.y = 0; fwd.normalize();
+    const x = player.pos.x + fwd.x * 0.8, z = player.pos.z + fwd.z * 0.8;
+    const clear = !barrelBlocked(x, player.pos.y + 0.6, z);
+    b.obj.position.set(clear ? x : player.pos.x, player.pos.y + 0.6, clear ? z : player.pos.z);
+    b.vel.set(0, 0, 0); b.spin = 0;
+  }
+  b.state = 'falling';
+}
+function barrelBlocked(x, y, z) {
+  for (const c of colliders) {
+    if (c.max.y <= y - 0.4 || c.min.y >= y + 0.45) continue;
+    if (x + 0.3 > c.min.x && x - 0.3 < c.max.x && z + 0.3 > c.min.z && z - 0.3 < c.max.z) return true;
+  }
+  return false;
+}
+function updateBarrels(dt) {
+  for (let i = barrels.length - 1; i >= 0; i--) {
+    const b = barrels[i];
+    if (b.state !== 'falling') continue;
+    const o = b.obj, prevY = o.position.y;
+    b.vel.y -= GRAV * dt;
+    const nx = o.position.x + b.vel.x * dt, nz = o.position.z + b.vel.z * dt;
+    if (barrelBlocked(nx, o.position.y, o.position.z)) b.vel.x *= -0.2; else o.position.x = nx;
+    if (barrelBlocked(o.position.x, o.position.y, nz)) b.vel.z *= -0.2; else o.position.z = nz;
+    o.position.y += b.vel.y * dt;
+    o.rotation.x += b.spin * dt;
+
+    // Landed on the docked boat?
+    if (boatState.phase === 'docked' && b.vel.y <= 0) {
+      const l = boat.worldToLocal(o.position.clone());
+      const top = (l.x > 3 && l.x < 11) ? 8 : 3.25;    // bridge roof or cargo deck
+      if (Math.abs(l.z) < 3.9 && l.x > -13 && l.x < 13 && l.y - 0.45 <= top && l.y > top - 1.5) {
+        boat.add(o); o.position.set(l.x, top + 0.45, l.z); o.rotation.set(0, Math.random() * 6, 0);
+        b.state = 'boat'; boatState.load++;
+        game.cash += barrelPrice(); game.sold++;
+        flash(`+$${barrelPrice()}  ·  boat ${boatState.load}/${BOAT_CAP}`, 1300);
+        terminals.forEach(t => t.redraw()); save();
+        continue;
+      }
+    }
+    // Landed on the rig?
+    ray.set(new V3(o.position.x, Math.max(prevY, o.position.y) + 0.5, o.position.z), DOWN);
+    ray.far = 60;
+    const hit = ray.intersectObjects(walkables, false)[0];
+    if (hit && b.vel.y <= 0 && o.position.y - 0.45 <= hit.point.y) {
+      o.position.y = hit.point.y + 0.45; o.rotation.set(0, Math.random() * 6, 0);
+      b.vel.set(0, 0, 0); b.state = 'rest';
+      continue;
+    }
+    if (o.position.y < WATER_Y) {
+      scene.remove(o); barrels.splice(i, 1); game.lost++; save();
+      flash('💦 Barrel lost at sea!', 1300);
+    }
+  }
+}
+
+// ---------- Supply boat ----------
+const DOCK = new V3(32, WATER_Y, 5);
+const boatState = { phase: 'arriving', t: 0, load: 0 };
+boat.position.set(DOCK.x, WATER_Y, -260);
+function updateBoat(dt, t) {
+  const bs = boatState; bs.t += dt;
+  if (bs.phase === 'arriving') {
+    const d = DOCK.z - boat.position.z;
+    boat.position.z += Math.min(d, Math.max(1.2, Math.min(16, d * 0.35)) * dt);
+    if (d < 0.02) { bs.phase = 'docked'; bs.t = 0; flash('🚢 Supply boat docked at the Loading Bay', 2200); }
+  } else if (bs.phase === 'docked') {
+    if (bs.load >= BOAT_CAP) { bs.phase = 'leaving'; bs.t = 0; flash('Boat full — heading to shore!', 2000); }
+    else if (bs.t > 150) { bs.phase = 'leaving'; bs.t = 0; flash('The supply boat is leaving', 2000); }
+  } else if (bs.phase === 'leaving') {
+    boat.position.z += Math.min(16, 1 + bs.t * 2) * dt;
+    if (boat.position.z > 260) {
+      for (let i = barrels.length - 1; i >= 0; i--) if (barrels[i].state === 'boat') { boat.remove(barrels[i].obj); barrels.splice(i, 1); }
+      bs.phase = 'away'; bs.t = 0;
+    }
+  } else if (bs.phase === 'away' && bs.t > 12) {
+    bs.phase = 'arriving'; bs.t = 0; bs.load = 0; boat.position.z = -260;
+  }
+  boat.position.y = WATER_Y + Math.sin(t * 0.9) * 0.35;
+  boat.rotation.x = Math.sin(t * 0.7) * 0.03;
+}
+
+// ---------- Interaction ----------
+addInteract(new V3(16.8, 1.0, 2.75), () => {
+  if (carried) return 'Your hands are full';
+  if (game.oil < BARREL_L) return `Barrel filler — needs ${BARREL_L} L (tank has ${Math.floor(game.oil)} L). Start the drill!`;
+  return `[E] Fill a barrel (${BARREL_L} L of oil)`;
+}, () => {
+  if (carried || game.oil < BARREL_L) return;
+  game.oil -= BARREL_L; giveBarrel(); cabScreen.redraw();
+});
+const _fwd = new V3(), _d = new V3();
+let target = null;
+function findTarget() {
+  camera.getWorldDirection(_fwd);
+  const cands = interactables.slice();
+  if (!carried) for (const b of barrels) if (b.state === 'rest') cands.push({ pos: b.obj.position, r: 2.2, text: () => '[E] Pick up oil barrel', act: () => pickUp(b) });
+  let best = null, bestScore = Infinity;
+  for (const it of cands) {
+    _d.subVectors(it.pos, camera.position);
+    const dist = _d.length();
+    if (dist > it.r) continue;
+    const dot = _d.normalize().dot(_fwd);
+    if (dot < 0.55) continue;
+    const score = dist * (1.6 - dot);
+    if (score < bestScore) { bestScore = score; best = it; }
+  }
+  return best;
+}
+function interact() {
+  if (target) target.act();
+  else if (carried) release(0);
+}
+addEventListener('keydown', e => {
+  if (e.repeat || !locked || player.respawning) return;
+  if (e.code === 'KeyE') interact();
+  else if (e.code === 'KeyQ') release(0);
+  else if (e.code === 'KeyF') release(THROW_SPEED);
+});
+document.addEventListener('mousedown', e => {
+  if (document.pointerLockElement === renderer.domElement && e.button === 0 && !player.respawning) release(THROW_SPEED);
+});
+
+function updateGame(dt) {
+  if (game.drillOn && game.oil < tankCap()) {
+    const was = game.oil;
+    game.oil = Math.min(tankCap(), game.oil + drillRate() * dt);
+    game.depth += dt * 0.6;
+    if (game.oil >= tankCap() && was < tankCap()) flash('🛢️ Storage tank full — fill some barrels!', 2000);
+  }
+  updateBarrels(dt);
+  saveTimer -= dt;
+  if (saveTimer <= 0) { saveTimer = 5; save(); }
+}
+let saveTimer = 5;
+
+// HUD
+const ui = {
+  cash: document.getElementById('cash'), drill: document.getElementById('drill'), oiltxt: document.getElementById('oiltxt'),
+  oilbar: document.getElementById('oilbar'), boat: document.getElementById('boat'), prompt: document.getElementById('prompt'), carry: document.getElementById('carry'),
+};
+function updateHUD() {
+  ui.cash.textContent = game.cash.toLocaleString();
+  const full = game.oil >= tankCap() - 0.01;
+  ui.drill.textContent = game.drillOn ? (full ? 'ON — tank full' : 'ON') : 'OFF';
+  ui.drill.className = game.drillOn && !full ? 'on' : 'off';
+  ui.oiltxt.textContent = `${Math.floor(game.oil)} / ${tankCap()} L`;
+  ui.oilbar.style.width = `${100 * game.oil / tankCap()}%`;
+  const bs = boatState;
+  ui.boat.textContent = bs.phase === 'docked' ? `Boat: docked ${bs.load}/${BOAT_CAP} · leaves in ${Math.ceil(150 - bs.t)}s`
+    : bs.phase === 'arriving' ? 'Boat: on its way' : 'Boat: away (back soon)';
+  target = locked && !player.respawning ? findTarget() : null;
+  ui.prompt.style.display = target ? 'block' : 'none';
+  if (target) ui.prompt.textContent = target.text();
+  ui.carry.style.display = carried ? 'block' : 'none';
+}
+if (DEBUG) {
+  Object.assign(window.rig, { game, barrels, boatState, interact, release, findTarget });
+  Object.defineProperty(window.rig, 'carried', { get: () => carried });
+}
+
 function updatePlayer(dt) {
   const p = player.pos;
   if (locked && !player.respawning) {
-    const speed = (keys.ShiftLeft || keys.ShiftRight) ? 9 : 4.5;
+    const speed = ((keys.ShiftLeft || keys.ShiftRight) ? 9 : 4.5) * (carried ? 0.8 : 1);
     let ix = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
     let iz = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
     const len = Math.hypot(ix, iz);
@@ -456,6 +860,7 @@ function updatePlayer(dt) {
   if (p.y < WATER_Y + 0.5 && !player.respawning) {
     player.respawning = true;
     flash('🌊 Man overboard!');
+    if (carried) { const b = carried; carried = null; carryAnchor.remove(b.obj); barrels.splice(barrels.indexOf(b), 1); game.lost++; }
     setTimeout(() => {
       p.copy(SPAWN); player.vy = 0; player.yaw = SPAWN_YAW; player.pitch = 0; player.area = 'Main Deck';
       player.respawning = false;
@@ -470,15 +875,20 @@ function updatePlayer(dt) {
 // ---------- Loop ----------
 const areaEl = document.getElementById('area'), altEl = document.getElementById('alt');
 const clock = new THREE.Clock();
-let t = 0;
+let t = 0, drillT = 0, flarePower = 0.3, hudTimer = 0, screenTimer = 0;
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.05);
   t += dt;
   updatePlayer(dt);
   updateOcean(t);
   sky.position.copy(camera.position);
-  boat.position.y = WATER_Y + Math.sin(t * 0.9) * 0.5;
-  boat.rotation.z = Math.sin(t * 0.7) * 0.04;
+  updateBoat(dt, t);
+  updateGame(dt);
+  hudTimer -= dt;
+  if (hudTimer <= 0) { hudTimer = 0.1; updateHUD(); }
+  screenTimer -= dt;
+  if (screenTimer <= 0) { screenTimer = 0.5; cabScreen.redraw(); }
+  if (carried) carried.obj.position.y = Math.sin(t * 7) * 0.02 * (keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD ? 1 : 0);
 
   // Crane slew + hook
   craneTop.rotation.y = Math.sin(t * 0.12) * 1.1 + 0.3;
@@ -486,17 +896,20 @@ function frame() {
   hook.position.y = hy;
   hookLine.scale.y = (14 - hy) / 12; hookLine.position.y = (14 + hy) / 2;
 
-  // Drilling: travelling block moves, pipe spins
-  const by = 16 + Math.sin(t * 0.15) * 10;
+  // Drilling: travelling block moves and pipe spins only while the drill runs
+  const working = game.drillOn && game.oil < tankCap();
+  if (working) drillT += dt;
+  const by = 16 + Math.sin(drillT * 0.4) * 10;
   travelBlock.position.y = by;
   cable.scale.y = TOP - (by + 1); cable.position.y = (TOP + by + 1) / 2;
   pipe.scale.y = (by - 1) - FLOOR; pipe.position.y = (by - 1 + FLOOR) / 2;
-  rotary.rotation.y += dt * 4;
+  if (working) rotary.rotation.y += dt * 5;
   travelBlock.rotation.y = rotary.rotation.y;
 
-  // Flare flicker
-  const fl = 1 + Math.sin(t * 13) * 0.08 + Math.sin(t * 29) * 0.06 + (Math.random() - 0.5) * 0.08;
-  flame.scale.set(1 / fl, fl, 1 / fl); flameCore.scale.set(1, fl * 0.95, 1);
+  // Flare flicker — burns big while drilling, pilot flame otherwise
+  flarePower += ((working ? 1 : 0.3) - flarePower) * Math.min(1, dt * 1.5);
+  const fl = (1 + Math.sin(t * 13) * 0.08 + Math.sin(t * 29) * 0.06 + (Math.random() - 0.5) * 0.08) * flarePower;
+  flame.scale.set(1 / Math.max(fl, 0.5), fl, 1 / Math.max(fl, 0.5)); flameCore.scale.set(1, fl * 0.95, 1);
   flareLight.intensity = 380 * fl;
 
   areaEl.textContent = player.area;
@@ -505,7 +918,10 @@ function frame() {
   requestAnimationFrame(frame);
 }
 updatePlayer(0);
-if (DEBUG) window.rig.step = (secs) => { for (let i = 0; i < secs * 60; i++) updatePlayer(1 / 60); };
+if (DEBUG) window.rig.step = (secs) => {
+  for (let i = 0; i < secs * 60; i++) { t += 1 / 60; updatePlayer(1 / 60); updateBoat(1 / 60, t); updateGame(1 / 60); }
+  updateHUD();
+};
 frame();
 
 addEventListener('resize', () => {
