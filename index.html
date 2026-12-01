@@ -277,7 +277,14 @@ function stairs(x, z, dx, dz, width, rise, run, baseY, steps, area = 'Stairs') {
       const p = a.clone().lerp(b, i / 4);
       beam(new V3(p.x, p.y - 1.0, p.z), p, 0.04, M.yellow, scene, 6);
     }
-    addCollider(Math.min(a.x, b.x) - 0.08, baseY, Math.min(a.z, b.z) - 0.08, Math.max(a.x, b.x) + 0.08, baseY + rise + 1.0, Math.max(a.z, b.z) + 0.08);
+    // One collider per step that follows the slope (tread underside up to rail height),
+    // so the rail keeps you on the stairs but leaves the space underneath walkable.
+    for (let i = 0; i < steps; i++) {
+      const top = baseY + sr * (i + 1);
+      const ax = x + ox + dx * sn * i, az = z + oz + dz * sn * i;
+      const bx = ax + dx * sn, bz = az + dz * sn;
+      addCollider(Math.min(ax, bx) - 0.08, top - T, Math.min(az, bz) - 0.08, Math.max(ax, bx) + 0.08, top + 1.0, Math.max(az, bz) + 0.08);
+    }
   }
 }
 
